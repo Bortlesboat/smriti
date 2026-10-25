@@ -301,6 +301,8 @@ export async function createChatCommit(payload: {
   open_questions?: string[];
   entities?: string[];
   artifacts?: { id: string; type: string; label: string; content: string }[];
+  mounted_checkpoint_id?: string | null;
+  history_base_seq?: number | null;
 }): Promise<import('../types').Commit> {
   return requestV4<import('../types').Commit>('/chat/commit', {
     method: 'POST',
@@ -421,6 +423,11 @@ export async function draftCheckpoint(payload: {
  */
 export async function getSessionCheckpoints(sessionId: string): Promise<import('../types').Commit[]> {
   return requestV5<import('../types').Commit[]>(`/lineage/sessions/${sessionId}/checkpoints`);
+}
+
+/** Turns that produced a checkpoint (empty when no source range was recorded). */
+export async function getCheckpointSourceTurns(checkpointId: string): Promise<import('../types').TurnEvent[]> {
+  return requestV5<import('../types').TurnEvent[]>(`/lineage/checkpoints/${checkpointId}/source-turns`);
 }
 
 export async function reviewCheckpoint(checkpointId: string): Promise<import('../types').CheckpointReviewResponse> {

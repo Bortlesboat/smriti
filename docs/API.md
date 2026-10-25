@@ -626,6 +626,16 @@ section. The field is optional: clients that cannot inspect a repo (e.g. the
 MCP server, which runs in the host's arbitrary working directory) may omit
 it, and the backend stores an empty `context_blob`.
 
+**Source turn range.** Each checkpoint records which session turns produced it
+under `metadata.source_turn_range` (`session_id`, `first_sequence_number`,
+`last_sequence_number`, `turn_count`), also returned as `source_turn_range` on
+the commit response, the state response's `commit`, and lineage checkpoint
+nodes. The range covers only turns since the session's previous checkpoint,
+within the same isolation boundary as `send`: fork-local turns for forked
+sessions, and turns after `history_base_seq` when `mounted_checkpoint_id` and
+`history_base_seq` are passed on the commit request. It is `null` when no new
+turns exist.
+
 ---
 
 ### Checkpoint history
@@ -824,6 +834,18 @@ Reachability rules:
   point are explicitly excluded.
 
 **Response:** Array of full Checkpoint objects (same schema as `GET /api/v2/commits/{id}`)
+
+---
+
+### Get source turns for a checkpoint
+
+```
+GET /api/v5/lineage/checkpoints/{checkpoint_id}/source-turns
+```
+
+Returns the turns covered by the checkpoint's `source_turn_range`, oldest first.
+Empty array when the checkpoint has no recorded range. `404` if the checkpoint
+does not exist.
 
 ---
 

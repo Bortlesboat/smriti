@@ -9,6 +9,9 @@ Branch/lineage view:
 
 Checkpoint comparison:
   GET   /api/v5/lineage/checkpoints/{a_id}/compare/{b_id} – structured diff of two checkpoints
+
+Checkpoint provenance:
+  GET   /api/v5/lineage/checkpoints/{id}/source-turns  – turns that produced a checkpoint
 """
 
 from __future__ import annotations
@@ -26,6 +29,8 @@ from sqlalchemy.orm import Session
 from app.db.database import get_db
 from app.db.models import ChatSession, CommitModel, RepoModel, TurnEvent
 from app.config_loader import get_config
+from app.api.routes.chat import TurnResponse
+from app.schemas import SourceTurnRange, parse_source_turn_range
 
 router = APIRouter(prefix="/lineage", tags=["lineage-v5"])
 
@@ -83,6 +88,7 @@ class CheckpointNode(BaseModel):
     author_agent: Optional[str] = None
     note_count: int = 0
     note_kinds: list[str] = Field(default_factory=list)
+    source_turn_range: Optional[SourceTurnRange] = None
 
     model_config = {"from_attributes": True}
 
@@ -462,6 +468,7 @@ def get_lineage(space_id: uuid.UUID, db: Session = Depends(get_db)):
             author_agent=c.author_agent,
             note_count=nc,
             note_kinds=nk,
+            source_turn_range=parse_source_turn_range(c.metadata_),
         ))
 
     session_nodes = [
@@ -619,3 +626,30 @@ def get_session_reachable_checkpoints(session_id: uuid.UUID, db: Session = Depen
     # ancestor walk may interleave with them if branches share commit timestamps)
     result.sort(key=lambda c: c.created_at, reverse=True)
     return result
+
+
+# ── Source turns endpoint ─────────────────────────────────────────────────────
+
+@router.get("/checkpoints/{checkpoint_id}/source-turns", response_model=list[TurnResponse])
+def get_checkpoint_source_turns(checkpoint_id: uuid.UUID, db: Session = Depends(get_db)):
+    """
+    Return the turns that produced a checkpoint, oldest first.
+
+    Driven by metadata.source_turn_range recorded at commit time. Checkpoints
+    without a (valid) range return an empty list.
+    """
+    commit = _get_commit(checkpoint_id, db)
+    turn_range = parse_source_turn_range(commit.metadata_)
+    if turn_range is None:
+        return []
+
+    return list(db.scalars(
+        select(TurnEvent)
+        .where(
+            TurnEvent.session_id == turn_range.session_id,
+            TurnEvent.sequence_number >= turn_range.first_sequence_number,
+            TurnEvent.sequence_number <= turn_range.last_sequence_number,
+            TurnEvent.role != "system",
+        )
+        .order_by(TurnEvent.sequence_number.asc())
+    ).all())

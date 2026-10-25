@@ -134,6 +134,7 @@ export interface Commit {
   context_blob: Record<string, unknown>;
   raw_source_text: string | null;
   metadata: CommitMetadata;
+  source_turn_range?: SourceTurnRange | null;
   created_at: string;
 }
 /** Delta between a commit and its parent, used for the diff view on CommitDetailPage */
@@ -223,6 +224,13 @@ export interface ForkSessionResponse {
   history_base_seq: number;
 }
 
+export interface SourceTurnRange {
+  session_id: string;
+  first_sequence_number: number;
+  last_sequence_number: number;
+  turn_count: number;
+}
+
 export interface CheckpointNode {
   id: string;
   commit_hash: string;
@@ -235,6 +243,7 @@ export interface CheckpointNode {
   author_agent: string | null;
   note_count: number;
   note_kinds: string[];
+  source_turn_range: SourceTurnRange | null;
 }
 
 export interface SessionNode {

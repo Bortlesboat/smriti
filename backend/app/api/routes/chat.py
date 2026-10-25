@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
@@ -43,6 +43,7 @@ from app.db.models import (
     WorkTree,
 )
 from app.config_loader import get_config, providers_status, ProviderNotConfiguredError
+from app.schemas import SourceTurnRange, parse_source_turn_range
 from app.providers.registry import get_adapter, get_mock_adapter
 from app.services.worktree_probe import _probe_worktree
 
@@ -298,6 +299,10 @@ class ManualCommitRequest(BaseModel):
     # against where it was when this checkpoint was recorded. Empty for
     # clients that cannot inspect a repo (e.g. the MCP server).
     repo_state: dict = Field(default_factory=dict)
+    # Mount isolation, same semantics as SendMessageRequest. Used to scope the
+    # checkpoint's source turn range to post-mount turns.
+    mounted_checkpoint_id: Optional[str] = None
+    history_base_seq: Optional[int] = None
 
 
 class CommitResponse(BaseModel):
@@ -318,9 +323,16 @@ class CommitResponse(BaseModel):
     entities: list
     artifacts: list
     context_blob: dict = Field(default_factory=dict)
+    source_turn_range: Optional[SourceTurnRange] = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @classmethod
+    def from_commit(cls, commit: CommitModel) -> CommitResponse:
+        resp = cls.model_validate(commit)
+        resp.source_turn_range = parse_source_turn_range(commit.metadata_)
+        return resp
 
 
 class HeadResponse(BaseModel):
@@ -821,6 +833,57 @@ def send_message(payload: SendMessageRequest, db: Session = Depends(get_db)):
 
 # ── Manual commit endpoint ────────────────────────────────────────────────────
 
+def _compute_source_turn_range(
+    session: ChatSession,
+    mounted_checkpoint_id: Optional[str],
+    history_base_seq: Optional[int],
+    db: Session,
+) -> Optional[dict]:
+    """
+    Find the turns that produced a checkpoint about to be created from `session`.
+
+    Applies the same isolation boundary as send_message / _fetch_turns_for_draft:
+    - explicit mount: sequence_number > history_base_seq (post-mount turns only)
+    - forked session: sequence_number > 0 (fork-local turns only)
+    - main session: no sequence boundary
+
+    and then keeps only turns created after the session's previous checkpoint,
+    so a second checkpoint does not re-claim turns the first one already covered.
+    """
+    stmt = select(
+        func.min(TurnEvent.sequence_number),
+        func.max(TurnEvent.sequence_number),
+        func.count(TurnEvent.id),
+    ).where(TurnEvent.session_id == session.id, TurnEvent.role != "system")
+
+    if mounted_checkpoint_id is not None and history_base_seq is not None:
+        stmt = stmt.where(TurnEvent.sequence_number > history_base_seq)
+    elif session.forked_from_checkpoint_id is not None:
+        stmt = stmt.where(TurnEvent.sequence_number > 0)
+
+    previous = db.scalars(
+        select(CommitModel)
+        .where(
+            CommitModel.repo_id == session.repo_id,
+            CommitModel.metadata_["session_id"].as_string() == str(session.id),
+        )
+        .order_by(CommitModel.created_at.desc())
+        .limit(1)
+    ).first()
+    if previous is not None:
+        stmt = stmt.where(TurnEvent.created_at > previous.created_at)
+
+    first_seq, last_seq, turn_count = db.execute(stmt).one()
+    if not turn_count:
+        return None
+    return {
+        "session_id": str(session.id),
+        "first_sequence_number": first_seq,
+        "last_sequence_number": last_seq,
+        "turn_count": turn_count,
+    }
+
+
 @router.post("/commit", response_model=CommitResponse, status_code=201)
 def manual_commit(payload: ManualCommitRequest, db: Session = Depends(get_db)):
     """
@@ -857,6 +920,13 @@ def manual_commit(payload: ManualCommitRequest, db: Session = Depends(get_db)):
     # "repo_state" so context_blob stays open for other uses.
     context_blob = {"repo_state": payload.repo_state} if payload.repo_state else {}
 
+    metadata: dict = {"session_id": str(session_id)}
+    source_turn_range = _compute_source_turn_range(
+        session, payload.mounted_checkpoint_id, payload.history_base_seq, db
+    )
+    if source_turn_range:
+        metadata["source_turn_range"] = source_turn_range
+
     commit = CommitModel(
         repo_id=repo_id,
         commit_hash=commit_hash,
@@ -879,14 +949,14 @@ def manual_commit(payload: ManualCommitRequest, db: Session = Depends(get_db)):
         open_questions=payload.open_questions,
         entities=payload.entities,
         artifacts=payload.artifacts,
-        metadata_={"session_id": str(session_id)},
+        metadata_=metadata,
         context_blob=context_blob,
     )
     db.add(commit)
     repo.updated_at = _utcnow()
     db.commit()
     db.refresh(commit)
-    return commit
+    return CommitResponse.from_commit(commit)
 
 
 # ── Head endpoint ─────────────────────────────────────────────────────────────
@@ -1121,7 +1191,7 @@ def get_space_state(
     )
 
     commit_resp = (
-        CommitResponse.model_validate(main_head_commit)
+        CommitResponse.from_commit(main_head_commit)
         if main_head_commit
         else None
     )

@@ -349,6 +349,8 @@ function CommitModal({ repoId, sessionId, onClose, onCommitted, providerStatus, 
         open_questions: parseLines(openQuestions),
         entities: parseLines(entities),
         artifacts: artifacts.filter(a => a.content.trim()),
+        mounted_checkpoint_id: mountedCheckpointId ?? null,
+        history_base_seq: mountedCheckpointId !== null ? (mountedAtSeq ?? null) : null,
       });
       onCommitted(commit);
     } catch (e: any) {

@@ -164,3 +164,29 @@ class CheckpointExtractResponse(BaseModel):
     # persist mock content into a real project.
     provider: str = Field("", description="Provider that produced this extraction (e.g. 'openai', 'anthropic', 'mock').")
     model: str = Field("", description="Model identifier that produced this extraction (or 'mock').")
+
+
+class SourceTurnRange(BaseModel):
+    """The span of session turns that produced a checkpoint.
+
+    Stored under ``metadata.source_turn_range`` on the commit at checkpoint time.
+    """
+    session_id: uuid.UUID
+    first_sequence_number: int
+    last_sequence_number: int
+    turn_count: int
+
+
+def parse_source_turn_range(metadata: dict | None) -> SourceTurnRange | None:
+    """Read ``source_turn_range`` from commit metadata.
+
+    Returns None when the key is absent or malformed, so a bad row never
+    turns a read endpoint into a 500.
+    """
+    data = (metadata or {}).get("source_turn_range") if isinstance(metadata, dict) else None
+    if not isinstance(data, dict):
+        return None
+    try:
+        return SourceTurnRange.model_validate(data)
+    except ValueError:
+        return None
