@@ -121,9 +121,9 @@ def test_fork_checkpoint_covers_only_fork_local_turns(client):
     _send(client, fork_session, "fork b")
     fork_ckpt = _commit(client, repo_id, fork_session, "fork checkpoint")
 
-    # Same boundary send_message applies to forks: sequence_number > 0.
+    # Forking creates no turns, so the first fork turn (sequence 0) counts.
     assert fork_ckpt["source_turn_range"]["session_id"] == fork_session
-    assert _range(fork_ckpt) == (1, 3, 3)
+    assert _range(fork_ckpt) == (0, 3, 4)
 
     _send(client, fork_session, "fork c")
     fork_ckpt2 = _commit(client, repo_id, fork_session, "fork checkpoint 2")

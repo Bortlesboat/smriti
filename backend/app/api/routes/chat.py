@@ -842,10 +842,10 @@ def _compute_source_turn_range(
     """
     Find the turns that produced a checkpoint about to be created from `session`.
 
-    Applies the same isolation boundary as send_message / _fetch_turns_for_draft:
+    Boundaries:
     - explicit mount: sequence_number > history_base_seq (post-mount turns only)
-    - forked session: sequence_number > 0 (fork-local turns only)
-    - main session: no sequence boundary
+    - forked or main session: no sequence boundary. Forking creates no turns,
+      so every turn in a fork session is fork-local, starting at sequence 0.
 
     and then keeps only turns created after the session's previous checkpoint,
     so a second checkpoint does not re-claim turns the first one already covered.
@@ -858,8 +858,6 @@ def _compute_source_turn_range(
 
     if mounted_checkpoint_id is not None and history_base_seq is not None:
         stmt = stmt.where(TurnEvent.sequence_number > history_base_seq)
-    elif session.forked_from_checkpoint_id is not None:
-        stmt = stmt.where(TurnEvent.sequence_number > 0)
 
     previous = db.scalars(
         select(CommitModel)
